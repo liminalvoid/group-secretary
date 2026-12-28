@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Секретарь группы</title>
+<style>
+:root { --ink:#1d2b33; --soft:#5b6b75; --line:#d2dce2; --tint:#f5f8fa; --head:#dce8ef; --accent:#1f5f7f; --warn:#9a4a00; }
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.45 system-ui,sans-serif; color:var(--ink); background:#fff; }
+header, main { max-width:1180px; margin:auto; padding:16px 20px; }
+header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center; border-bottom:1px solid var(--line); }
+h1 { font-size:22px; margin:0; flex:1; }
+h2 { font-size:17px; margin:0 0 10px; }
+main { display:grid; grid-template-columns:1fr 1fr; gap:28px; }
+section { min-width:0; }
+.wide { grid-column:1/-1; }
+.msg { white-space:pre-wrap; overflow-wrap:anywhere; padding:9px 12px; border-radius:8px; margin:0 0 9px; }
+.user { background:var(--head); margin-left:36px; }
+.app { background:var(--tint); border:1px solid var(--line); margin-right:36px; }
+textarea { width:100%; min-height:92px; font:inherit; padding:9px; border:1px solid #9fb0ba; border-radius:8px; resize:vertical; }
+button, .button, input { font:inherit; padding:7px 13px; border:1px solid var(--accent); border-radius:8px; background:#fff; color:var(--accent); text-decoration:none; }
+button.primary { background:var(--accent); color:#fff; }
+button:disabled { opacity:.55; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th, td { text-align:left; vertical-align:top; padding:7px 9px; border:1px solid var(--line); overflow-wrap:anywhere; }
+th { background:var(--head); }
+.warn, #error { color:var(--warn); }
+.soft { color:var(--soft); }
+#journal td:first-child { white-space:nowrap; }
+pre { margin:6px 0 0; white-space:pre-wrap; font-size:13px; }
+@media (max-width:800px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Секретарь группы</h1>
+  <label>Сегодня <input type="date" id="today"></label>
+  <button id="new">Новый сеанс</button>
+</header>
+<main>
+  <section>
+    <h2>Сообщения</h2>
+    <div id="dialog"></div>
+    <form id="form">
+      <textarea id="text" aria-label="Сообщение" placeholder="Вставьте сообщение из чата группы, ответьте на вопрос или спросите о расписании"></textarea>
+      <p><button class="primary" id="send">Отправить</button> <span id="status" class="soft" role="status"></span></p>
+      <p id="error" role="alert"></p>
+    </form>
+  </section>
+  <section>
+    <h2>Моё расписание</h2>
+    <div id="schedule"></div>
+    <p><a class="button" href="/schedule.ics">Скачать для календаря (.ics)</a></p>
+    <div id="facts"></div>
+  </section>
+  <section class="wide">
+    <details id="details"><summary>Журнал агентов</summary><table id="journal"></table></details>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+function row(tag, cells) { const r = el('tr'); for (const c of cells) r.append(c instanceof Node ? c : el(tag, c)); return r; }
+const day = iso => new Date(iso + 'T00:00').toLocaleDateString('ru', {day:'2-digit', month:'2-digit', weekday:'short'});
+
+function render(s) {
+  const m = s.memory;
+  $('today').value = m.today;
+  $('dialog').replaceChildren(...m.dialog.map(d => el('div', d.text, 'msg ' + d.from)));
+  if (!m.dialog.length) $('dialog').append(el('p', 'Вставьте сообщение из чата. Я найду события, проверю даты и соберу расписание.', 'soft'));
+  if (m.schedule.length) {
+    const t = el('table'); t.append(row('th', ['Когда', 'Что', 'Где']));
+    for (const e of m.schedule) {
+      const when = el('td', day(e.date) + ', ' + (e.time ? (e.kind === 'deadline' ? 'до ' : '') + e.time : ''));
+      if (!e.time) when.append(el('span', 'время не указано', 'warn'));
+      const what = el('td', e.title);
+      for (const c of s.conflicts[e.id] || []) what.append(el('div', 'Пересекается: ' + c, 'warn'));
+      t.append(row('td', [when, what, e.place || '—']));
+    }
+    $('schedule').replaceChildren(t);
+  } else $('schedule').replaceChildren(el('p', 'Пока пусто.', 'soft'));
+  $('facts').replaceChildren(...(m.facts.length ? [el('h2', 'Что я помню о вас'), ...m.facts.map(f => el('p', f))] : []));
+  $('journal').replaceChildren(row('th', ['Обращение', 'Кто → кому', 'Сообщение']), ...s.journal.map(j => {
+    const c = el('td', j.text);
+    if (j.data) { const d = el('details'); d.append(el('summary', 'данные', 'soft'), el('pre', JSON.stringify(j.data, null, 1))); c.append(d); }
+    return row('td', [String(j.turn), j.from + ' → ' + j.to, c]);
+  }));
+  if (s.read_only) { $('form').hidden = true; $('new').hidden = true; $('today').disabled = true; }
+}
+async function call(path, body) {
+  $('error').textContent = ''; $('send').disabled = $('new').disabled = true; $('status').textContent = body ? 'Агенты работают…' : '';
+  try {
+    const r = await fetch(path, body && {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+    render(data); return true;
+  } catch (e) { $('error').textContent = e.message; return false; }
+  finally { $('send').disabled = $('new').disabled = false; $('status').textContent = ''; }
+}
+$('form').onsubmit = async e => { e.preventDefault(); if (await call('/api/message', {text:$('text').value})) $('text').value = ''; };
+$('new').onclick = () => { if ($('today').value) call('/api/new', {today:$('today').value}); };
+call('/api/state');
+</script>
+</body>
+</html>
